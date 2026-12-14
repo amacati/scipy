@@ -470,6 +470,89 @@ wpdist = _weight_checked(pdist, default_axis=1, squeeze=False, n_args=1)
 wpdist_no_const = _weight_checked(pdist, default_axis=1, squeeze=False,
                                   const_test=False, n_args=1)
 
+# shared dtype, broadcasting, weighting, NaN handling etc.
+metrics = [make_xp_pytest_param(minkowski)]
+dtypes = ["float32", "float64", "int32", "int64", "bool"]
+
+
+def balanced_random(rng, shape, dtype):
+    # Zero half of the values so that casting to bool gives balanced inputs
+    x = (rng.random(shape) - 0.5) * rng.integers(2, size=shape)
+    return x.astype(dtype)
+
+
+@pytest.mark.parametrize("fn", metrics)
+@pytest.mark.parametrize("dtype", dtypes)
+@pytest.mark.parametrize("weights", [True, False])
+def test_distance_dtypes(fn, dtype, weights, xp):
+    # check the result dtype and compare against a float64 reference
+    rng = np.random.default_rng(0)
+    u, v = balanced_random(rng, (2, 100), dtype)
+    w = rng.random(100).astype(dtype) if weights else None
+    u_ref, v_ref = u.astype(np.float64), v.astype(np.float64)
+    w_ref = w.astype(np.float64) if weights else None
+    ref = fn(u_ref, v_ref, w=w_ref)
+    u, v = xp.asarray(u), xp.asarray(v)
+    w = xp.asarray(w) if weights else None
+    dtype = xp_result_type(u, v, w, force_floating=True, xp=xp)
+    xp_assert_close(fn(u, v, w=w), xp.asarray(ref, dtype=dtype))
+
+
+@pytest.mark.parametrize("fn", metrics)
+@pytest.mark.parametrize("weights", [True, False])
+def test_distance_array_like(fn, weights):
+    rng = np.random.default_rng(0)
+    u, v, w = rng.random((3, 100))
+    w = w if weights else None
+    w_list = w.tolist() if weights else None
+    xp_assert_close(fn(u.tolist(), v.tolist(), w=w_list), fn(u, v, w=w))
+
+
+@pytest.mark.parametrize("fn", metrics)
+@pytest.mark.parametrize("dtype", dtypes)
+def test_distance_weight_invariance(fn, dtype, xp):
+    rng = np.random.default_rng(42)
+    u, v = (xp.asarray(x) for x in balanced_random(rng, (2, 100), dtype))
+    xp_assert_ones_weight(fn, u, v)
+    xp_assert_zero_weight(fn, u, v)
+    xp_assert_duplication_weight(fn, u, v)
+    xp_assert_split_weight(fn, u, v)
+
+
+@pytest.mark.parametrize("fn", metrics)
+def test_distance_nan_propagates(fn, xp):
+    u, v = xp.asarray([xp.nan, 1.0, 0.0]), xp.asarray([1.0, 1.0, 0.0])
+    xp_assert_equal(fn(u, v), xp.asarray(xp.nan))
+    xp_assert_equal(fn(v, u), xp.asarray(xp.nan))
+    # Weights also propagate NaNs
+    w = xp.asarray([xp.nan, 1.0, 1.0])
+    xp_assert_equal(fn(v, v, w=w), xp.asarray(xp.nan))
+
+
+@pytest.mark.parametrize("fn", metrics)
+@pytest.mark.parametrize("dtype", [
+    # TODO: avoid float32 promote
+    pytest.param("float32", marks=pytest.mark.xfail(
+        reason="cdist/pdist promote float32", strict=True)),
+    "float64", "int32", "int64", "bool",
+])
+@pytest.mark.parametrize("weights", [True, False])
+def test_distance_pdist_cdist(fn, dtype, weights):
+    # check that pdist and cdist match the metric, given by name and as a callable
+    rng = np.random.default_rng(0)
+    XA = balanced_random(rng, (100, 10), dtype)
+    XB = balanced_random(rng, (50, 10), dtype)
+    w = (rng.random(10) * 100).astype(dtype) if weights else None
+    i, j = np.triu_indices(100, k=1)
+    pdist_ref = fn(XA[i], XA[j], w=w)
+    cdist_ref = fn(XA[:, None, :], XB[None, :, :], w=w)
+    for metric in (fn, fn.__name__):
+        xp_assert_close(pdist(XA, metric, w=w), pdist_ref)
+        xp_assert_close(cdist(XA, XB, metric, w=w), cdist_ref)
+        if not weights:  # w=None must match not passing w (gh-8142)
+            xp_assert_equal(pdist(XA, metric), pdist(XA, metric, w=None))
+            xp_assert_equal(cdist(XA, XB, metric), cdist(XA, XB, metric, w=None))
+
 
 class TestCdist:
 
@@ -1093,75 +1176,6 @@ class TestPdist:
         Y2 = wpdist_no_const(X, 'test_minkowski', p=p)
         xp_assert_close(Y1, Y2, atol=0, rtol=eps)
 
-    def test_pdist_minkowski_random(self):
-        eps = 1e-7
-        X = eo['pdist-double-inp']
-        Y_right = eo['pdist-minkowski-3.2']
-        Y_test1 = wpdist_no_const(X, 'minkowski', p=3.2)
-        xp_assert_close(Y_test1, Y_right, rtol=eps)
-
-    def test_pdist_minkowski_random_float32(self):
-        eps = 1e-7
-        X = np.float32(eo['pdist-double-inp'])
-        Y_right = eo['pdist-minkowski-3.2']
-        Y_test1 = wpdist_no_const(X, 'minkowski', p=3.2)
-        xp_assert_close(Y_test1, Y_right, rtol=eps)
-
-    def test_pdist_minkowski_random_nonC(self):
-        eps = 1e-7
-        X = eo['pdist-double-inp']
-        Y_right = eo['pdist-minkowski-3.2']
-        Y_test2 = wpdist_no_const(X, 'test_minkowski', p=3.2)
-        xp_assert_close(Y_test2, Y_right, rtol=eps)
-
-    @pytest.mark.slow
-    def test_pdist_minkowski_3_2_iris(self):
-        eps = 1e-7
-        X = eo['iris']
-        Y_right = eo['pdist-minkowski-3.2-iris']
-        Y_test1 = wpdist_no_const(X, 'minkowski', p=3.2)
-        xp_assert_close(Y_test1, Y_right, rtol=eps, atol=1e-15)
-
-    @pytest.mark.slow
-    def test_pdist_minkowski_3_2_iris_float32(self):
-        eps = 1e-5
-        X = np.float32(eo['iris'])
-        Y_right = eo['pdist-minkowski-3.2-iris']
-        Y_test1 = wpdist_no_const(X, 'minkowski', p=3.2)
-        xp_assert_close(Y_test1, Y_right, rtol=eps, atol=5e-7)
-
-    @pytest.mark.slow
-    def test_pdist_minkowski_3_2_iris_nonC(self):
-        eps = 1e-7
-        X = eo['iris']
-        Y_right = eo['pdist-minkowski-3.2-iris']
-        Y_test2 = wpdist_no_const(X, 'test_minkowski', p=3.2)
-        xp_assert_close(Y_test2, Y_right, rtol=eps, atol=1e-15)
-
-    @pytest.mark.slow
-    def test_pdist_minkowski_5_8_iris(self):
-        eps = 1e-7
-        X = eo['iris']
-        Y_right = eo['pdist-minkowski-5.8-iris']
-        Y_test1 = wpdist_no_const(X, 'minkowski', p=5.8)
-        xp_assert_close(Y_test1, Y_right, rtol=eps, atol=1e-15)
-
-    @pytest.mark.slow
-    def test_pdist_minkowski_5_8_iris_float32(self):
-        eps = 1e-5
-        X = np.float32(eo['iris'])
-        Y_right = eo['pdist-minkowski-5.8-iris']
-        Y_test1 = wpdist_no_const(X, 'minkowski', p=5.8)
-        xp_assert_close(Y_test1, Y_right, rtol=eps, atol=5e-7)
-
-    @pytest.mark.slow
-    def test_pdist_minkowski_5_8_iris_nonC(self):
-        eps = 1e-7
-        X = eo['iris']
-        Y_right = eo['pdist-minkowski-5.8-iris']
-        Y_test2 = wpdist_no_const(X, 'test_minkowski', p=5.8)
-        xp_assert_close(Y_test2, Y_right, rtol=eps, atol=1e-15)
-
     def test_pdist_mahalanobis(self):
         # 1-dimensional observations
         x = np.array([2.0, 2.0, 3.0, 5.0]).reshape(-1, 1)
@@ -1446,6 +1460,20 @@ class TestMinkowski:
             minkowski(xp.asarray([1, 2]), xp.asarray([3, 4]), p)
         with pytest.raises(ValueError):
             minkowski(xp.asarray([1, 2]), xp.asarray([3, 4]), p, xp.asarray([1, 1]))
+
+    def test_pdist_minkowski_random(self):
+        y = pdist(eo['pdist-double-inp'], 'minkowski', p=3.2)
+        xp_assert_close(y, eo['pdist-minkowski-3.2'], rtol=1e-7)
+
+    @pytest.mark.slow
+    def test_pdist_minkowski_3_2_iris(self):
+        y = pdist(eo['iris'], 'minkowski', p=3.2)
+        xp_assert_close(y, eo['pdist-minkowski-3.2-iris'], rtol=1e-7, atol=1e-15)
+
+    @pytest.mark.slow
+    def test_pdist_minkowski_5_8_iris(self):
+        y = pdist(eo['iris'], 'minkowski', p=5.8)
+        xp_assert_close(y, eo['pdist-minkowski-5.8-iris'], rtol=1e-7, atol=1e-15)
 
 
 @make_xp_test_case(dice)
@@ -2439,21 +2467,6 @@ class TestCanberra:
     def test_nan_propagates(self, xp):
         u, v = xp.asarray([xp.nan, 2, 3]), xp.asarray([2, 4, 6])
         xp_assert_equal(canberra(u, v), xp.asarray(xp.nan))
-
-
-def test_minkowski_w():
-    # Regression test for gh-8142.
-    arr_in = np.array([[83.33333333, 100., 83.33333333, 100., 36.,
-                        60., 90., 150., 24., 48.],
-                       [83.33333333, 100., 83.33333333, 100., 36.,
-                        60., 90., 150., 24., 48.]])
-    p0 = pdist(arr_in, metric='minkowski', p=1, w=None)
-    c0 = cdist(arr_in, arr_in, metric='minkowski', p=1, w=None)
-    p1 = pdist(arr_in, metric='minkowski', p=1)
-    c1 = cdist(arr_in, arr_in, metric='minkowski', p=1)
-
-    xp_assert_close(p0, p1, rtol=1e-15)
-    xp_assert_close(c0, c1, rtol=1e-15)
 
 
 def test_modifies_input(metric):

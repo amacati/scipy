@@ -80,12 +80,9 @@ def _validate_weights(w, xp=None):
     """Reject negatives along the last axis.
 
     Note:
-        If w is a numpy array, we also cast to float64. If w is lazy, we fill the
-        weights with NaN.
+        If w is lazy, we fill the weights with NaN.
     """
     xp = array_namespace(w) if xp is None else xp
-    # TODO: Remove the following line once all functions call _promote at start
-    w = _promote(w, xp=xp)
     invalid = w < 0
     if is_lazy_array(w):
         any_invalid = xp.any(invalid, axis=-1, keepdims=True)
@@ -129,7 +126,7 @@ def _bool_inputs(u, v, w, xp):
     v_b = v if v.dtype == xp.bool else v != 0
     if w is None:
         return u_b, v_b, w, shape[-1], dtype, u_nan | v_nan
-    w = xp.asarray(_validate_weights(w, xp=xp), dtype=dtype)
+    w = _validate_weights(xp.asarray(w, dtype=dtype), xp=xp)
     if not broadcastable(w.shape, shape):
         raise ValueError("Weight shape is incompatible for broadcasting.")
     n = xp.sum(xp.broadcast_to(w, np.broadcast_shapes(w.shape, shape)), axis=-1)
@@ -436,7 +433,7 @@ def minkowski(u, v, p=2, w=None):
 
     """
     xp = array_namespace(u, v, w)
-    u, v, w = _promote(u, v, w, xp=xp, order='C')
+    u, v, w = xp_promote(u, v, w, force_floating=True, broadcast=True, xp=xp)
     if p <= 0:
         raise ValueError("p must be greater than 0")
     u_v = u - v
@@ -719,7 +716,7 @@ def hamming(u, v, w=None):
     u_ne_v = u != v
     if w is None:
         return xp.mean(xp.astype(u_ne_v, xpx.default_dtype(xp)), axis=-1)
-    w = _validate_weights(w, xp=xp)
+    w = _validate_weights(xp_promote(w, force_floating=True, xp=xp), xp=xp)
     if not broadcastable(u_ne_v.shape, w.shape):
         raise ValueError("Array shapes are incompatible for broadcasting.")
     u_ne_v, w = xp.broadcast_arrays(xp.astype(u_ne_v, w.dtype), w)
