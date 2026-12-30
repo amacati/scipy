@@ -124,11 +124,9 @@ _ytdist = squareform(_tdist)
 _broadcast_shapes = [
     ((5, 2, 4), (2, 4), (3, 1, 1, 4)),  # Regular broadcasting rules
     ((2, 4), (2, 4), (2, 1)),  # w axis -1 is 1D
-    ((2, 4), (2, 1), (1, 4)),  # v axis -1 is 1D
-    ((2, 1), (1, 4), (2, 4)),  # u axis -1 is 1D
     ((1, 4), (3, 2, 4), (4,)),  # w.dim < u.dim < v.dim
     ((4,), (3, 1, 4), (2, 1)),  # u.dim < w.dim < v.dim
-    ((3, 2, 1), (4,), (1,)),  # v and w have ndim == 1, w has shape[-1] == 1
+    ((3, 2, 4), (4,), (1,)),  # v and w have ndim == 1, w has shape[-1] == 1
 ]
 
 # A hashmap of expected output arrays for the tests. These arrays
@@ -1714,6 +1712,10 @@ class TestSEuclidean:
                            match="Array shapes are incompatible for broadcasting."):
             seuclidean(u, v, rng.random(5))
 
+    def test_last_axis_must_match(self, xp):
+        with pytest.raises(ValueError, match="same length along axis -1"):
+            seuclidean(xp.ones((2, 1)), xp.ones(4), xp.ones(4))
+
 
 @make_xp_test_case(correlation)
 class TestCorrelation:
@@ -2620,6 +2622,21 @@ class TestJensenShannon:
         with pytest.warns(DeprecationWarning, match="default value for `axis`"):
             jensenshannon(p, q)
 
+    @pytest.mark.parametrize("p_shape, q_shape, axis", [
+        ((2, 1), (2, 4), -1),
+        ((1, 4), (2, 4), 0),
+        ((4,), (2, 4), 0),
+    ])
+    def test_axis_must_match(self, p_shape, q_shape, axis, xp):
+        with pytest.raises(ValueError, match=f"same length along axis {axis}"):
+            jensenshannon(xp.ones(p_shape), xp.ones(q_shape), axis=axis)
+
+    def test_positive_axis_broadcast(self, xp):
+        # Nonnegative axes refer to the broadcast shape
+        p = xp.asarray([1.0, 2.0, 3.0])
+        q = xp.asarray([[3.0, 2.0, 1.0], [1.0, 1.0, 1.0]])
+        xp_assert_close(jensenshannon(p, q, axis=1), jensenshannon(p, q, axis=-1))
+
 
 @make_xp_test_case(yule)
 class TestYule:
@@ -3003,11 +3020,7 @@ class TestChebyshev:
         make_xp_pytest_param(minkowski, np.inf),
         make_xp_pytest_param(euclidean, None),
         make_xp_pytest_param(sqeuclidean, None),
-        # u or v with shape[-1] == 1 gives zero variance, so the distance is NaN
-        make_xp_pytest_param(
-            correlation, None,
-            additional_marks=pytest.mark.filterwarnings("ignore:invalid value"),
-        ),
+        make_xp_pytest_param(correlation, None),
         make_xp_pytest_param(cosine, None),
         make_xp_pytest_param(hamming, None),
         make_xp_pytest_param(cityblock, None),
@@ -3046,10 +3059,12 @@ def test_distance_nd(func, p, weights, u_shape, v_shape, w_shape):
     # check error is raised for non-broadcastable inputs
     if weights:
         w = rng.random(5)
+        match = "incompatible for broadcasting"
     else:
         v = rng.random(5)
+        match = "same length along axis -1"
 
-    with pytest.raises(ValueError, match="incompatible for broadcasting"):
+    with pytest.raises(ValueError, match=match):
         func(u, v, w=w)
 
 
@@ -3086,7 +3101,38 @@ def test_bool_distance_nd(func, weights, u_shape, v_shape, w_shape, xp):
     # check error is raised for non-broadcastable inputs
     if weights:
         w = xp.asarray(rng.random((7, 7, 7)))
+        match = "incompatible for broadcasting"
     else:
         v = xp.asarray(rng.integers(5, size=(7, 7, 7)))
-    with pytest.raises(ValueError, match="incompatible for broadcasting"):
+        match = "same length along axis -1"
+    with pytest.raises(ValueError, match=match):
         func(u, v, w=w)
+
+
+@pytest.mark.parametrize("fn", [
+    make_xp_pytest_param(braycurtis),
+    make_xp_pytest_param(canberra),
+    make_xp_pytest_param(chebyshev),
+    make_xp_pytest_param(cityblock),
+    make_xp_pytest_param(correlation),
+    make_xp_pytest_param(cosine),
+    make_xp_pytest_param(dice),
+    make_xp_pytest_param(euclidean),
+    make_xp_pytest_param(hamming),
+    make_xp_pytest_param(jaccard),
+    make_xp_pytest_param(minkowski),
+    make_xp_pytest_param(rogerstanimoto),
+    make_xp_pytest_param(russellrao),
+    make_xp_pytest_param(sokalsneath),
+    make_xp_pytest_param(sqeuclidean),
+    make_xp_pytest_param(yule),
+])
+@pytest.mark.parametrize("u_shape, v_shape", [((1,), (4,)), ((2, 1), (4,)),
+                                              ((3, 2, 1), (2, 4))])
+def test_last_axis_must_match(fn, u_shape, v_shape, xp):
+    # The last axis of u and v is not broadcast, even if one of them has size 1
+    u, v = xp.ones(u_shape), xp.ones(v_shape)
+    with pytest.raises(ValueError, match="same length along axis -1"):
+        fn(u, v)
+    with pytest.raises(ValueError, match="same length along axis -1"):
+        fn(v, u)

@@ -85,6 +85,18 @@ def _convert_to_type(X, out_type):
     return np.ascontiguousarray(X, dtype=out_type)
 
 
+def _check_axis(u, v, axis=-1):
+    """Raise if `u` and `v` have different lengths along `axis`."""
+    # np.shape also supports lists and does not convert arrays
+    u_shape, v_shape = np.shape(u), np.shape(v)
+    ndim = max(len(u_shape), len(v_shape))
+    # Nonnegative axes refer to the broadcast shape, so we pad the shapes to equal ndim
+    u_shape = (1,) * (ndim - len(u_shape)) + u_shape
+    v_shape = (1,) * (ndim - len(v_shape)) + v_shape
+    if u_shape[axis] != v_shape[axis]:
+        raise ValueError(f"Vectors must have the same length along axis {axis}.")
+
+
 def _bool_inputs(u, v, w, xp):
     """Prepare the inputs of a boolean dissimilarity.
 
@@ -95,6 +107,7 @@ def _bool_inputs(u, v, w, xp):
     dtype = xp_result_type(u, v, w, force_floating=True, xp=xp)
     if xp.isdtype(dtype, 'complex floating'):
         raise TypeError("Inputs must be real.")
+    _check_axis(u, v)
     if not broadcastable(u.shape, v.shape):
         raise ValueError("Array shapes are incompatible for broadcasting.")
     shape = np.broadcast_shapes(u.shape, v.shape)
@@ -414,6 +427,7 @@ def minkowski(u, v, p=2, w=None):
 
     """
     xp = array_namespace(u, v, w)
+    _check_axis(u, v)
     u, v, w = xp_promote(u, v, w, broadcast=True, force_floating=True, xp=xp)
     if p <= 0:
         raise ValueError("p must be greater than 0")
@@ -508,6 +522,7 @@ def sqeuclidean(u, v, w=None):
 
     """
     xp = array_namespace(u, v, w)
+    _check_axis(u, v)
     u, v, w = xp_promote(u, v, w, force_floating=True, broadcast=True, xp=xp)
     u_v = u - v
     u_v_w = u_v  # only want weights applied once
@@ -569,6 +584,7 @@ def correlation(u, v, w=None, centered=True):
     0.5
     """
     xp = array_namespace(u, v, w)
+    _check_axis(u, v)
     u, v, w = xp_promote(u, v, w, force_floating=True, broadcast=True, xp=xp)
     if xp.isdtype(u.dtype, 'complex floating'):
         raise TypeError("`u` and `v` must be real.")
@@ -691,6 +707,7 @@ def hamming(u, v, w=None):
         for x in (u, v, w):
             _validate_array_cls(type(x))  # Raise on sparse or masked arrays
         xp = np_compat
+    _check_axis(u, v)
     u, v = xp_promote(u, xp=xp), xp_promote(v, xp=xp)
     if not broadcastable(u.shape, v.shape):
         raise ValueError("Array shapes are incompatible for broadcasting.")
@@ -864,6 +881,7 @@ def seuclidean(u, v, V):
 
     """
     xp = array_namespace(u, v, V)
+    _check_axis(u, v)
     u, v, V = xp_promote(u, v, V, broadcast=True, force_floating=True, xp=xp)
     return euclidean(u, v, w=1/V)
 
@@ -907,6 +925,7 @@ def cityblock(u, v, w=None):
 
     """
     xp = array_namespace(u, v, w)
+    _check_axis(u, v)
     u, v, w = xp_promote(u, v, w, force_floating=True, broadcast=True, xp=xp)
     l1_diff = xp.abs(u - v)
     if w is not None:
@@ -1023,6 +1042,7 @@ def chebyshev(u, v, w=None):
 
     """
     xp = array_namespace(u, v, w)
+    _check_axis(u, v)
     u, v, w = xp_promote(u, v, w, force_floating=True, broadcast=True, xp=xp)
     if w is not None:
         w = _validate_weights(w, xp=xp)
@@ -1069,6 +1089,7 @@ def braycurtis(u, v, w=None):
 
     """
     xp = array_namespace(u, v, w)
+    _check_axis(u, v)
     u, v, w = xp_promote(u, v, w, broadcast=True, force_floating=True, xp=xp)
     l1_diff = xp.abs(u - v)
     l1_sum = xp.abs(u + v)
@@ -1121,6 +1142,7 @@ def canberra(u, v, w=None):
 
     """
     xp = array_namespace(u, v, w)
+    _check_axis(u, v)
     u, v, w = xp_promote(u, v, w, broadcast=True, force_floating=True, xp=xp)
     if w is not None:
         w = _validate_weights(w, xp=xp)
@@ -1214,6 +1236,7 @@ def jensenshannon(p, q, base=None, *, axis=_NoValue, keepdims=False):
 
     """
     xp = array_namespace(p, q)
+    _check_axis(p, q, axis=0 if axis is _NoValue else axis)
     p, q = xp_promote(p, q, force_floating=True, broadcast=True, xp=xp)
     if axis is _NoValue:
         if p.ndim > 1:  # Only relevant if ndim > 1. For 1-D, -1 and 0 are the same
